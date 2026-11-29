@@ -65,7 +65,7 @@ def write_workbook(columns, data):
         # Adjust column widths based on content
         for idx, col in enumerate(excel_file.columns):
             max_length = max(
-                excel_file[col].astype(str).apply(len).max(),
+                max(map(len, excel_file[col].astype(str)), default=0),
                 len(str(col))
             )
             adjusted_width = max_length + 3

@@ -241,3 +241,15 @@ class BotMigrationTest(unittest.IsolatedAsyncioTestCase):
         workbook = load_workbook(io.BytesIO(result))
         self.addCleanup(workbook.close)
         self.assertEqual(workbook["Users"]["A2"].value, "second")
+
+    async def test_empty_users_export_opens_with_headers(self):
+        from utils.user_export import build_user_workbook
+
+        result = await build_user_workbook(["id", "full_name"], [])
+        workbook = load_workbook(io.BytesIO(result))
+        self.addCleanup(workbook.close)
+        sheet = workbook["Users"]
+        self.assertEqual(list(sheet.values), [("id", "full_name")])
+        self.assertEqual(sheet.freeze_panes, "A2")
+        self.assertEqual(sheet.column_dimensions["A"].width, 5)
+        self.assertEqual(sheet.column_dimensions["B"].width, 12)
