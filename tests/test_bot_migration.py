@@ -206,3 +206,50 @@ class BotMigrationTest(unittest.IsolatedAsyncioTestCase):
         workbook = load_workbook(io.BytesIO(workbook_data))
         self.assertEqual(workbook["Users"]["B1"].value, "full_name")
         workbook.close()
+
+    async def test_export_worker_failure_and_cancellation_release_the_next_export(self):
+        from utils.user_export import build_user_workbook
+
+        with self.assertRaisesRegex(RuntimeError, r"Workbook export failed \(exit code 1\)"):
+            await build_user_workbook(["private"], [["invalid\x01 text"]])
+
+        child_started = asyncio.Event()
+        spawned = []
+        spawn = asyncio.create_subprocess_exec
+
+        async def track_child(*args, **kwargs):
+            child = await spawn(*args, **kwargs)
+            spawned.append(child)
+            child_started.set()
+            return child
+
+        with patch("asyncio.create_subprocess_exec", side_effect=track_child):
+            first = asyncio.create_task(build_user_workbook(["name"], [["first"]]))
+            await asyncio.wait_for(child_started.wait(), timeout=5)
+            second = asyncio.create_task(build_user_workbook(["name"], [["second"]]))
+            # Let the next export reach the lock before cancelling the first.
+            await asyncio.sleep(0)
+            self.assertEqual(len(spawned), 1)
+            first.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await first
+            self.assertIsNotNone(spawned[0].returncode)
+            result = await asyncio.wait_for(second, timeout=10)
+
+        self.assertEqual(len(spawned), 2)
+        self.assertEqual(spawned[1].returncode, 0)
+        workbook = load_workbook(io.BytesIO(result))
+        self.addCleanup(workbook.close)
+        self.assertEqual(workbook["Users"]["A2"].value, "second")
+
+    async def test_empty_users_export_opens_with_headers(self):
+        from utils.user_export import build_user_workbook
+
+        result = await build_user_workbook(["id", "full_name"], [])
+        workbook = load_workbook(io.BytesIO(result))
+        self.addCleanup(workbook.close)
+        sheet = workbook["Users"]
+        self.assertEqual(list(sheet.values), [("id", "full_name")])
+        self.assertEqual(sheet.freeze_panes, "A2")
+        self.assertEqual(sheet.column_dimensions["A"].width, 5)
+        self.assertEqual(sheet.column_dimensions["B"].width, 12)
